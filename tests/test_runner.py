@@ -31,12 +31,19 @@ class TestRunner(unittest.TestCase):
 
     def test_rejects_unreviewed_molecule_options(self):
         runner = runpy.run_path("runtests")
-        with patch.object(sys, "argv", ["runtests", "--destroy=never"]):
-            with patch("subprocess.call") as call, contextlib.redirect_stderr(
-                io.StringIO()
-            ):
-                self.assertEqual(runner["main"](), 2)
-                call.assert_not_called()
+        cases = (
+            ["--destroy=never"],
+            ["tests.test_example"],
+            ["--scenario-name=default", "--scenario-name=local"],
+            ["--scenario-name=local", "--syntax-check"],
+        )
+        for arguments in cases:
+            with self.subTest(arguments=arguments):
+                with patch.object(sys, "argv", ["runtests", *arguments]):
+                    with patch("subprocess.call") as call:
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            self.assertEqual(runner["main"](), 2)
+                            call.assert_not_called()
 
     def test_syntax_check_runs_without_a_container(self):
         runner = runpy.run_path("runtests")
@@ -81,3 +88,11 @@ class TestRunner(unittest.TestCase):
                     self.assertEqual(runner["main"](), 0)
         for key, value in selected.items():
             self.assertEqual(call.call_args.kwargs["env"][key], value)
+
+    def test_local_scenario_is_accepted(self):
+        runner = runpy.run_path("runtests")
+        with patch.object(sys, "argv", ["runtests", "--scenario-name=local"]):
+            with patch("subprocess.call", return_value=0) as call:
+                self.assertEqual(runner["main"](), 0)
+        expected = ["molecule", "test", "--scenario-name=local"]
+        self.assertEqual(call.call_args.args[0], expected)
