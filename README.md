@@ -299,10 +299,10 @@ docker pull geerlingguy/docker-debian13-ansible:latest
 docker pull geerlingguy/docker-debian12-ansible:latest
 ```
 
-**Step 5**: Run tests
+**Step 5**: Run molecule test
 
 ```
-./runtests --scenario-name=local
+molecule test -s local
 ```
 
 If you don't get any error message it means that the tests ran successfully without errors.
@@ -310,6 +310,8 @@ If you don't get any error message it means that the tests ran successfully with
 For a focused check without starting a container, run `./runtests --syntax-check`.
 Run `./runtests` for the default Molecule scenario, which uses Ubuntu 24.04 unless
 `MOLECULE_DISTRO` selects another supported distribution.
+
+**ProTip:** Use `molecule test -s local --destroy=never` to speed up subsequent test runs.
 
 ## License
 
