@@ -96,3 +96,45 @@ class TestRunner(unittest.TestCase):
                 self.assertEqual(runner["main"](), 0)
         expected = ["molecule", "test", "--scenario-name=local"]
         self.assertEqual(call.call_args.args[0], expected)
+
+    def test_full_entrypoint_also_runs_runner_regressions(self):
+        with patch.object(sys, "argv", ["runtests"]):
+            with patch("subprocess.run") as run:
+                run.return_value.returncode = 0
+                with patch("subprocess.call", return_value=0):
+                    with self.assertRaises(SystemExit) as result:
+                        runpy.run_path("runtests", run_name="__main__")
+        self.assertEqual(result.exception.code, 0)
+        run.assert_called_once_with(
+            [
+                sys.executable,
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                "tests",
+                "-p",
+                "test_runner.py",
+            ]
+        )
+
+    def test_runner_regressions_can_run_without_molecule(self):
+        with patch.object(sys, "argv", ["runtests", "--runner-tests"]):
+            with patch("subprocess.run") as run:
+                run.return_value.returncode = 0
+                with patch("subprocess.call") as call:
+                    with self.assertRaises(SystemExit) as result:
+                        runpy.run_path("runtests", run_name="__main__")
+        self.assertEqual(result.exception.code, 0)
+        run.assert_called_once()
+        call.assert_not_called()
+
+    def test_failing_runner_regressions_stop_the_full_run(self):
+        with patch.object(sys, "argv", ["runtests"]):
+            with patch("subprocess.run") as run:
+                run.return_value.returncode = 1
+                with patch("subprocess.call") as call:
+                    with self.assertRaises(SystemExit) as result:
+                        runpy.run_path("runtests", run_name="__main__")
+        self.assertEqual(result.exception.code, 1)
+        call.assert_not_called()

@@ -66,4 +66,25 @@ def main():
 
 
 if __name__ == "__main__":
+    # Run the runner's own tests here so importing main in those tests cannot recurse.
+    if sys.argv[1:] in (
+        [],
+        ["--scenario-name=default"],
+        ["--scenario-name=local"],
+        ["--runner-tests"],
+    ):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                "tests",
+                "-p",
+                "test_runner.py",
+            ]
+        )
+        if result.returncode or sys.argv[1:] == ["--runner-tests"]:
+            sys.exit(result.returncode)
     sys.exit(main())

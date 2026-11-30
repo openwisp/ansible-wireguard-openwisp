@@ -80,10 +80,6 @@ jobs:
           ANSIBLE_COLLECTIONS_PATH="$HOME/.cache/ci-deps/ansible-collections:$HOME/.ansible/collections:/usr/share/ansible/collections"
           ./run-qa-checks
 
-      - name: Runner regression tests
-        if: ${{ !cancelled() && steps.deps.conclusion == 'success' }}
-        run: python -m unittest discover -s tests -p test_runner.py
-
       - name: Tests
         if: ${{ !cancelled() && steps.deps.conclusion == 'success' }}
         run: ./runtests
