@@ -114,7 +114,7 @@ class TestRunner(unittest.TestCase):
                 "-s",
                 "tests",
                 "-p",
-                "test_runner.py",
+                "test_*.py",
             ]
         )
 
