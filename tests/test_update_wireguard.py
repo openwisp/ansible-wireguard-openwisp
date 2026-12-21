@@ -73,9 +73,11 @@ esac
     # Logs the call, then runs the real flock, which comes after the
     # fake tools in PATH, so a test can see a run waiting for the lock.
     # With FAKE_LOCK_BUSY set, fails like a lock that stays busy.
+    # With FAKE_LOCK_WAIT set, waits that many seconds for a busy lock.
     "flock": """#!/bin/bash
 echo "flock $*" >> "$FAKE_STATE/calls.log"
 [ -n "$FAKE_LOCK_BUSY" ] && exit 1
+[ -n "$FAKE_LOCK_WAIT" ] && exec sleep "$FAKE_LOCK_WAIT"
 PATH="${PATH#*:}" exec flock "$@"
 """,
     "wg": """#!/bin/bash
@@ -273,21 +275,24 @@ class TestUpdateWireguard(unittest.TestCase):
         self.assertIsNotNone(link, message)
         self.assertEqual(link["MTU"], str(mtu), self.output)
 
-    def start(self, **env):
+    def start(self, stderr=subprocess.STDOUT, **env):
         """Run the script in the background and return its process."""
         process = subprocess.Popen(
             ["bash", str(self.script), "check_config"],
             env=dict(self.env, **env),
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=stderr,
             text=True,
             start_new_session=True,
         )
 
         def stop():
-            # Also stop the fake tools the script is waiting for.
-            if process.poll() is None:
+            # Also stop the fake tools the script is waiting for, which
+            # may outlive the script.
+            try:
                 os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             process.communicate()
 
         self.addCleanup(stop)
@@ -389,6 +394,19 @@ class TestUpdateWireguard(unittest.TestCase):
         )
         self.assertFalse([c for c in calls if c.startswith("curl ")], calls)
         self.assertIsNone(self.link(), self.output)
+
+    def test_killed_run_waiting_for_lock_closes_output(self):
+        # Like the webhook (vpn_updater.py), which kills only bash on
+        # timeout, then reads the output until no process holds it.
+        log = self.state / "calls.log"
+        log.write_text("")
+        run = self.start(stderr=subprocess.PIPE, FAKE_LOCK_WAIT="30")
+        self.wait_for(lambda: "flock -w 60 9" in log.read_text().splitlines())
+        run.kill()
+        try:
+            run.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.fail("flock still holds the output of the killed run")
 
     def test_curl_calls_have_time_limits(self):
         calls = self.update(make_config())

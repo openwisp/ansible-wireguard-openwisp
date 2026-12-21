@@ -252,10 +252,12 @@ bring_up_interface() {
 
 # Cron, the webhook and the boot service may run this script at the same
 # time: wait (up to 60 seconds) until any other run has finished.
-# The webhook stops this script after 10 seconds (see vpn_updater.py);
-# the next cron run then applies the change.
+# The webhook kills bash after 10 seconds (see vpn_updater.py); the next
+# cron run then applies the change. The webhook then reads the output until
+# it is closed, so flock, which is not killed, must not hold the output
+# while it waits.
 exec 9> "$_WORKING_DIR/lock"
-if ! flock -w 60 9; then
+if ! flock -w 60 9 >/dev/null 2>&1; then
     log_with_timestamp "ERROR" "Another run of this script is still in progress, exiting!"
     exit 1
 fi
