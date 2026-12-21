@@ -24,7 +24,9 @@ _CHECKSUM_FILE="$_WORKING_DIR/checksum"
 _MANAGED_INTERFACE="$_WORKING_DIR/managed-interface"
 _APPLIED_CONF_DIR="$_WORKING_DIR/current-conf"
 _CONF_TAR="$_WORKING_DIR/conf.tar.gz"
-_CURL="curl -s --show-error --fail {% if openwisp2_wireguard_curl_insecure %}--insecure{% endif %}"
+# Time limits, so a hung request cannot hold the lock: a run normally makes
+# two requests (2 x 20 s), less than the 60 s other runs wait for the lock.
+_CURL="curl --connect-timeout 10 --max-time 20 -s --show-error --fail {% if openwisp2_wireguard_curl_insecure %}--insecure{% endif %}"
 
 mkdir -p $_WORKING_DIR
 mkdir -p $_APPLIED_CONF_DIR
@@ -112,6 +114,19 @@ create_new_interface() {
     sudo wg-quick up $file
 }
 
+get_wg_quick_settings() {
+    # Settings applied only by "wg-quick up", which "wg syncconf" ignores.
+    # PreDown, PostDown and SaveConfig are left out: they are used only
+    # by "wg-quick down", so changing them needs no restart.
+    grep -E '^(Address|DNS|MTU|Table|PreUp|PostUp) = ' "$1"
+}
+
+wg_quick_settings_changed() {
+    # Without the applied config the settings cannot be compared.
+    [ -e "$1" ] || return 0
+    [ "$(get_wg_quick_settings "$1")" != "$(get_wg_quick_settings "$2")" ]
+}
+
 update_config() {
     # Set file permissions to 0660, otherwise wg will complain
     # for having public configurations
@@ -132,6 +147,8 @@ update_config() {
     fi
     log_with_timestamp "INFO" "Checksum validation successful, extracting configuration..."
 
+    # Configs left by a failed run must not be applied with the new ones.
+    rm -f "$CONF_DIR"/*.conf
     tar -zxvf $_CONF_TAR -C $CONF_DIR > /dev/null
     assert_exit_code $LINENO "Failed to extract configuration from $_CONF_TAR."
     log_with_timestamp "INFO" "Extracted configuration successfully."
@@ -157,14 +174,47 @@ update_config() {
             create_new_interface
             assert_exit_code $LINENO "Failed to bring up new interface $interface."
         else
-            # Update the configuration of current managed interface
-            echo "Reloading wireguard interface $interface with config file $file..."
-            wg_conf_filename="$filename-wg"
-            sudo wg-quick strip "$CONF_DIR/$filename" > "$CONF_DIR/$wg_conf_filename"
-            assert_exit_code $LINENO
-            sudo wg syncconf $interface "$CONF_DIR/$wg_conf_filename"
-            assert_exit_code $LINENO
-            rm "$CONF_DIR/$wg_conf_filename"
+            applied_file="$_APPLIED_CONF_DIR/$filename"
+            interface_exists=true
+            ip link show "$interface" > /dev/null 2>&1 || interface_exists=false
+            if [ "$interface_exists" = false ] \
+                || wg_quick_settings_changed "$applied_file" "$file"; then
+                # "wg syncconf" needs an existing interface and ignores the
+                # settings applied only by "wg-quick up".
+                if [ "$interface_exists" = true ]; then
+                    log_with_timestamp "INFO" "Restarting wireguard interface $interface..."
+                else
+                    log_with_timestamp "INFO" "Bringing up missing interface $interface"
+                fi
+                # If the restart fails, the next run must apply the config
+                # again, even if it is reverted meanwhile.
+                rm -f "$_CHECKSUM_FILE"
+                assert_exit_code $LINENO "Failed to remove $_CHECKSUM_FILE."
+                if [ "$interface_exists" = true ]; then
+                    if [ -e "$applied_file" ]; then
+                        # The old file runs the old PreDown and PostDown, and
+                        # SaveConfig must not overwrite the new file.
+                        sudo wg-quick down "$applied_file" || log_with_timestamp "WARNING" "wg-quick down failed for $interface."
+                    fi
+                    # "wg-quick up" fails if the interface exists. The sudoers
+                    # file allows /usr/bin/ip, while "ip" is /usr/sbin/ip.
+                    if ip link show "$interface" > /dev/null 2>&1; then
+                        sudo /usr/bin/ip link delete dev "$interface"
+                        assert_exit_code $LINENO "Failed to delete interface $interface."
+                    fi
+                fi
+                sudo wg-quick up "$file"
+                assert_exit_code $LINENO "Failed to bring up interface $interface."
+            else
+                # Update the configuration of current managed interface
+                echo "Reloading wireguard interface $interface with config file $file..."
+                wg_conf_filename="$filename-wg"
+                sudo wg-quick strip "$CONF_DIR/$filename" > "$CONF_DIR/$wg_conf_filename"
+                assert_exit_code $LINENO
+                sudo wg syncconf $interface "$CONF_DIR/$wg_conf_filename"
+                assert_exit_code $LINENO
+                rm "$CONF_DIR/$wg_conf_filename"
+            fi
         fi
         echo "$interface" > "$_MANAGED_INTERFACE"
         mv -f "$file" "$_APPLIED_CONF_DIR/$filename"
@@ -199,5 +249,17 @@ bring_up_interface() {
     done
     exit 0
 }
+
+# Cron, the webhook and the boot service may run this script at the same
+# time: wait (up to 60 seconds) until any other run has finished.
+# The webhook kills bash after 10 seconds (see vpn_updater.py); the next
+# cron run then applies the change. The webhook then reads the output until
+# it is closed, so flock, which is not killed, must not hold the output
+# while it waits.
+exec 9> "$_WORKING_DIR/lock"
+if ! flock -w 60 9 >/dev/null 2>&1; then
+    log_with_timestamp "ERROR" "Another run of this script is still in progress, exiting!"
+    exit 1
+fi
 
 "$@"
