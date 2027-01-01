@@ -9,6 +9,7 @@ import pwd
 import subprocess
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -35,6 +36,9 @@ esac""",
 [ -e "$STATE/link-${@: -1}" ] || exit 1
 [ "$2" = show ] || rm "$STATE/link-${@: -1}" """,
     "wg": "",
+    # Runs the real flock, which is found in the rest of PATH
+    "flock": """
+PATH="${PATH#*:}" exec flock "$@" """,
     # Like the real one, "up" removes the interface if PostUp fails and
     # "down" keeps it if PreDown fails
     "wg-quick": """
@@ -177,20 +181,24 @@ class TestUpdateWireguard(unittest.TestCase):
                 self.assertEqual(self.run_script(f"MTU = 2\n{line}"), calls)
                 self.assertTrue(self.link.exists())
 
+    def start_waiting(self):
+        """Start the script and return once it waits for the lock."""
+        process = self.start("")
+        self.addCleanup(process.communicate)
+        while "flock " not in self.calls.read_text():
+            self.assertIsNone(process.poll())
+            time.sleep(0.01)
+        return process
+
     def test_waits_for_running_script(self):
         with (self.working_dir / "lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            process = self.start("")
-            self.addCleanup(process.communicate)
-            with self.assertRaises(subprocess.TimeoutExpired):
-                process.wait(timeout=1)
-            self.assertEqual(self.calls.read_text(), "")
             # Like the webhook, which kills only bash and reads the output
-            killed = self.start("")
-            with self.assertRaises(subprocess.TimeoutExpired):
-                killed.wait(timeout=1)
+            killed = self.start_waiting()
             killed.kill()
             killed.communicate(timeout=5)
+            process = self.start_waiting()
+            self.assertNotIn("curl", self.calls.read_text())
         self.assertEqual(process.wait(timeout=30), 0)
         self.assertTrue(self.link.exists())
         self.assertIn("--max-time", self.calls.read_text())
