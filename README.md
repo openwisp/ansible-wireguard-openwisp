@@ -153,6 +153,12 @@ WireGuard interfaces.
 - While creating VPN server objects in OpenWISP, ensure that `interface name`
   and `port` are unique for each VPN. Otherwise, the update scripts will
   not work properly due to conflicts.
+- Changing `Address`, `DNS`, `MTU`, `Table`, `PreUp` or `PostUp` of a VPN
+  restarts its WireGuard interface, which briefly disconnects all peers.
+  If the interface cannot be brought up (for example because `PostUp`
+  fails, or `DNS` is set but `resolvconf` is not installed), it stays down
+  until the configuration is corrected (the update is retried at each
+  run).
 
 ## Role Variables
 
