@@ -45,9 +45,11 @@ case "$1" in
     strip) cat "$2" ;;
     up)
         [ ! -e "$link" ] && ! grep -q '^PostUp = false' "$2" \\
-            && touch "$link" ;;
+            && touch "$link" || exit 1
+        ! grep -q '^PostUp = kill' "$2" || kill -9 $PPID ;;
     down)
-        [ -e "$link" ] && ! grep -q '^PreDown = false' "$2" && rm "$link" \\
+        [ -e "$2" ] && [ -e "$link" ] || exit 1
+        ! grep -q '^PreDown = false' "$2" && rm "$link" \\
             && ! grep -q '^PostDown = false' "$2" ;;
 esac""",
 }
@@ -138,24 +140,33 @@ class TestUpdateWireguard(unittest.TestCase):
 
     def test_recovery_from_failed_restart(self):
         cases = {
-            "corrected": ("MTU = 2", "wg0", [UP]),
-            "reverted": ("MTU = 1", "wg0", [UP]),
+            "corrected": ("MTU = 2", "wg0", [DOWN, UP]),
+            "reverted": ("MTU = 1", "wg0", [DOWN, UP]),
             "renamed": ("MTU = 2", "wg1", [DOWN, UP.replace("wg0", "wg1")]),
         }
         for name, (config, interface, calls) in cases.items():
             with self.subTest(name):
                 self.setUp()
                 self.run_script("MTU = 1")
-                self.run_script("MTU = 2\nPostUp = false", returncode=1)
+                for _ in range(2):  # Each run tries again
+                    calls_made = self.run_script(
+                        "MTU = 2\nPostUp = false", returncode=1
+                    )
+                    self.assertEqual(calls_made, [DOWN, UP])
                 self.assertFalse(self.link.exists())
                 self.assertEqual(self.run_script(config, interface), calls)
+
+    def test_reverted_after_killed_restart(self):
+        self.run_script("MTU = 1")
+        self.run_script("MTU = 2\nPostUp = kill", returncode=-9)
+        self.assertEqual(self.run_script("MTU = 1"), [DOWN, UP])
 
     def test_restart_if_down_fails(self):
         delete = "ip link delete dev wg0"
         cases = {
             "PreDown = false": [DOWN, delete, UP],
             "PostDown = false": [DOWN, UP],
-            "# missing applied config": [delete, UP],
+            "# missing applied config": [DOWN, delete, UP],
         }
         for line, calls in cases.items():
             with self.subTest(line):

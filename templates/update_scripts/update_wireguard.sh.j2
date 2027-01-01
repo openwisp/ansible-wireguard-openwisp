@@ -175,34 +175,28 @@ update_config() {
             assert_exit_code $LINENO "Failed to bring up new interface $interface."
         else
             applied_file="$_APPLIED_CONF_DIR/$filename"
-            interface_exists=true
-            ip link show "$interface" > /dev/null 2>&1 || interface_exists=false
-            if [ "$interface_exists" = false ] \
+            if ! ip link show dev "$interface" > /dev/null 2>&1 \
                 || wg_quick_settings_changed "$applied_file" "$file"; then
                 # "wg syncconf" needs an existing interface and ignores the
                 # settings applied only by "wg-quick up".
-                if [ "$interface_exists" = true ]; then
-                    log_with_timestamp "INFO" "Restarting wireguard interface $interface..."
-                else
-                    log_with_timestamp "INFO" "Bringing up missing interface $interface"
-                fi
+                log_with_timestamp "INFO" "Restarting wireguard interface $interface..."
                 # If the restart fails, the next run must apply the config
                 # again, even if it is reverted meanwhile.
                 rm -f "$_CHECKSUM_FILE"
                 assert_exit_code $LINENO "Failed to remove $_CHECKSUM_FILE."
-                if [ "$interface_exists" = true ]; then
-                    if [ -e "$applied_file" ]; then
-                        # The old file runs the old PreDown and PostDown, and
-                        # SaveConfig must not overwrite the new file.
-                        sudo wg-quick down "$applied_file" || log_with_timestamp "WARNING" "wg-quick down failed for $interface."
-                    fi
-                    # "wg-quick up" fails if the interface exists. The sudoers
-                    # file allows /usr/bin/ip, while "ip" is /usr/sbin/ip.
-                    if ip link show "$interface" > /dev/null 2>&1; then
-                        sudo /usr/bin/ip link delete dev "$interface"
-                        assert_exit_code $LINENO "Failed to delete interface $interface."
-                    fi
+                # The old file runs the old PreDown and PostDown, and
+                # SaveConfig must not overwrite the new file.
+                sudo wg-quick down "$applied_file" || log_with_timestamp "WARNING" "wg-quick down failed for $interface."
+                # "wg-quick up" fails if the interface exists. The sudoers
+                # file allows /usr/bin/ip, while "ip" is /usr/sbin/ip.
+                if ip link show dev "$interface" > /dev/null 2>&1; then
+                    sudo /usr/bin/ip link delete dev "$interface"
+                    assert_exit_code $LINENO "Failed to delete interface $interface."
                 fi
+                # If this run is killed while "wg-quick up" goes on, the
+                # next run must compare the settings with this config.
+                cp -f "$file" "$applied_file"
+                assert_exit_code $LINENO "Failed to copy $file to $applied_file."
                 sudo wg-quick up "$file"
                 assert_exit_code $LINENO "Failed to bring up interface $interface."
             else
